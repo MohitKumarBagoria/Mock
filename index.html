@@ -34,6 +34,10 @@ const show=h=>{m.innerHTML=h;scrollTo(0,0);math()};
 const time=s=>Math.floor(s/60)+'m '+Math.round(s%60)+'s';
 
 function parse(text){
+ const j=text.match(/<script[^>]*id="qd"[^>]*>([\s\S]*?)<\/script>/);
+ if(j)return JSON.parse(j[1]).sections.flatMap(s=>s.questions).map(q=>{
+  const o={id:q.question_id,question:q.question_text_html,answer:[...q.correct_indexes].sort((a,b)=>a-b).join(),positive_marks:q.marks,negative_marks:q.negative_marks,solution_text:q.explanation_html};
+  q.options.forEach(x=>o['option_'+x.index]=x.text_html);return o});
  const k=text.indexOf('const questions');const a=text.indexOf('[',k);
  if(k<0||a<0)throw 0;
  let depth=0,str=false;
@@ -49,7 +53,7 @@ async function addFiles(files,folder){
  for(const f of files){try{const t=await f.text(),d=t.match(/totalTime\s*=\s*(\d+)\s*\*\s*(\d+)/);
    const old=await req(store('tests').get(f.name));
    if(old&&!confirm(f.name+' already exists. Replace it and move it here?'))continue;
-   await put('tests',{id:f.name,folder,qs:parse(t),secs:d?d[1]*d[2]:1800})}catch(e){failed.push(f.name)}}
+   await put('tests',{id:f.name,folder,qs:parse(t),secs:d?d[1]*d[2]:parse(t).length*60})}catch(e){failed.push(f.name)}}
  if(failed.length)alert('Could not add: '+failed.join(', '));
  home()}
 
@@ -102,17 +106,19 @@ function start(name,qs,secs){
  T={name,qs,secs,i:0,pick:{},spent:qs.map(()=>0),left:secs,end:Date.now()+secs*1000,last:Date.now()};
  draw();tick=setInterval(()=>{T.left=Math.max(0,Math.round((T.end-Date.now())/1000));
   if($('clk'))$('clk').textContent=time(T.left);if(!T.left)finish()},500)}
+const has=(v,n)=>String(v||'').split(',').includes(n);
 const lap=()=>{const n=Date.now();T.spent[T.i]+=(n-T.last)/1000;T.last=n};
 const go=i=>{lap();T.i=i;draw()};
 const opts=q=>Array.from({length:10},(_,i)=>[String(i+1),q['option_'+(i+1)]]).filter(o=>o[1]);
 function draw(){
  const q=T.qs[T.i];
  show(`<div class="top"><b>Q ${T.i+1}/${T.qs.length}</b><span id="clk">${time(T.left)}</span><button id="sub">Submit</button></div>
- <div class="c">${clean(q.question)}</div>
- ${opts(q).map(([n,o])=>`<button class="o ${T.pick[T.i]===n?'sel':''}" data-n="${n}">${n}. ${clean(o)}</button>`).join('')}
+ <div class="c">${String(q.answer).includes(',')?'<small>More than one answer is correct.</small>':''}${clean(q.question)}</div>
+ ${opts(q).map(([n,o])=>`<button class="o ${has(T.pick[T.i],n)?'sel':''}" data-n="${n}">${n}. ${clean(o)}</button>`).join('')}
  <button id="pv">Previous</button><button id="nx" class="p">Next</button>
  <div class="g">${T.qs.map((_,i)=>`<button data-g="${i}" class="${T.pick[i]?'done':''} ${i===T.i?'sel':''}">${i+1}</button>`).join('')}</div>`);
- m.querySelectorAll('[data-n]').forEach(b=>b.onclick=()=>{const n=b.dataset.n,y=scrollY;if(T.pick[T.i]===n)delete T.pick[T.i];else T.pick[T.i]=n;lap();draw();scrollTo(0,y)});
+ m.querySelectorAll('[data-n]').forEach(b=>b.onclick=()=>{const n=b.dataset.n,y=scrollY;const multi=String(T.qs[T.i].answer).includes(',');let p=(T.pick[T.i]||'').split(',').filter(Boolean);
+  p=p.includes(n)?p.filter(x=>x!==n):multi?[...p,n]:[n];if(p.length)T.pick[T.i]=p.sort((a,b)=>a-b).join();else delete T.pick[T.i];lap();draw();scrollTo(0,y)});
  m.querySelectorAll('[data-g]').forEach(b=>b.onclick=()=>go(+b.dataset.g));
  $('pv').onclick=()=>T.i&&go(T.i-1);$('nx').onclick=()=>T.i<T.qs.length-1&&go(T.i+1);
  $('sub').onclick=()=>confirm('Submit the test?')&&finish()}
@@ -131,7 +137,7 @@ function review(items,title){
  show(`<div class="top"><b>${esc(title)}</b><button id="hm">Home</button></div>${items.map((x,i)=>{
   const right=x.pick===String(x.q.answer);
   return`<div class="c ${right?'ok':'bad'}"><b>${i+1}. ${right?'Correct':x.pick?'Wrong':'Skipped'}</b> <small>${x.sec}s spent</small>${clean(x.q.question)}
-  ${opts(x.q).map(([n,o])=>`<div class="c ${n===String(x.q.answer)?'ok':n===x.pick?'bad':''}">${n}. ${clean(o)}${n===x.pick?' <small>(your answer)</small>':''}</div>`).join('')}
+  ${opts(x.q).map(([n,o])=>`<div class="c ${has(x.q.answer,n)?'ok':has(x.pick,n)?'bad':''}">${n}. ${clean(o)}${has(x.pick,n)?' <small>(your answer)</small>':''}</div>`).join('')}
   <details><summary>Solution</summary>${clean(x.q.solution_text)||'No written solution.'}</details></div>`}).join('')||'<p>No mistakes saved.</p>'}`);
  m.querySelectorAll('details').forEach(d=>d.ontoggle=math);
  $('hm').onclick=home}

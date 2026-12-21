@@ -42,29 +42,52 @@ function parse(text){
   else if(c==='"')str=true;else if(c==='['||c==='{')depth++;
   else if(c===']'||c==='}'){if(!--depth)return JSON.parse(text.slice(a,i+1))}}
  throw 0}
-async function addFiles(files){
+let openF=new Set(['']);
+const del=(s,k)=>req(store(s,'readwrite').delete(k));
+async function addFiles(files,folder){
  const failed=[];
  for(const f of files){try{const t=await f.text(),d=t.match(/totalTime\s*=\s*(\d+)\s*\*\s*(\d+)/);
-   await put('tests',{id:f.name,qs:parse(t),secs:d?d[1]*d[2]:1800})}catch(e){failed.push(f.name)}}
+   const old=await req(store('tests').get(f.name));
+   if(old&&!confirm(f.name+' already exists. Replace it and move it here?'))continue;
+   await put('tests',{id:f.name,folder,qs:parse(t),secs:d?d[1]*d[2]:1800})}catch(e){failed.push(f.name)}}
  if(failed.length)alert('Could not add: '+failed.join(', '));
  home()}
 
+const getAttempts=async()=>(await all('attempts')).sort((a,b)=>b.id-a.id);
 async function home(){
  clearInterval(tick);T=null;
- const tests=await all('tests'),at=(await all('attempts')).sort((a,b)=>b.id-a.id);
- show(`<h1>Mock Test Hub</h1>
- <label class="b p">Add test files<input type="file" multiple accept=".html,.htm" id="f"></label>
- <button id="mb">Mistake Book (${mistakes(at).length})</button>
- <h2>Tests</h2>${tests.map((t,i)=>`<div class="c"><b>${esc(t.id)}</b><br><small>${t.qs.length} questions, ${t.secs/60} min</small><br><button class="p" data-i="${i}">Start test</button></div>`).join('')||'<p>Add your first test file.</p>'}
- <h2>History</h2>${at.map((a,i)=>`<div class="c"><b>${esc(a.name)}</b><br><small>${new Date(a.id).toLocaleString()}</small><br>Score ${a.score}/${a.max}. ✓ ${a.right} ✗ ${a.wrong}, skipped ${a.skip}. Time ${time(a.used)}<br><button data-a="${i}">Review</button></div>`).join('')||'<p>No attempts yet.</p>'}
+ const tests=await all('tests'),at=await getAttempts(),folders=(await all('folders')).map(f=>f.id).sort();
+ const ids=new Set(tests.flatMap(t=>t.qs.map(q=>q.id))),bad=mistakes(at).filter(x=>ids.has(x.q.id));
+ const card=(t,i)=>`<div class="c"><b>${esc(t.id)}</b><br><small>${t.qs.length} questions, ${t.secs/60} min</small><br>
+ <button class="p" data-s="${i}">Start test</button><button data-h="${i}">History (${at.filter(a=>a.name===t.id).length})</button><button data-d="${i}">Delete</button><br>
+ <small>Folder </small><select data-m="${i}">${['',...folders].map(f=>`<option value="${esc(f)}" ${(t.folder||'')===f?'selected':''}>${esc(f||'No folder')}</option>`).join('')}</select></div>`;
+ show(`<h1>Mock Test Hub</h1><button class="p" id="nf">New folder</button><button id="mb">Mistake Book (${bad.length})</button>
+ ${[...folders,''].map(f=>{const list=tests.map((t,i)=>[t,i]).filter(([t])=>(t.folder||'')===f);
+ return`<details data-f="${esc(f)}" ${openF.has(f)?'open':''}><summary class="c"><b>${esc(f||'No folder')}</b> <small>(${list.length})</small></summary>
+ <label class="b">Add tests here<input type="file" multiple accept=".html,.htm" data-up="${esc(f)}"></label>${f?`<button data-rm="${esc(f)}">Delete folder</button>`:''}
+ ${list.map(([t,i])=>card(t,i)).join('')}</details>`}).join('')}
  <h2>Backup</h2><button id="bk">Save backup</button><label class="b">Restore backup<input type="file" accept=".json" id="rs"></label>`);
- $('f').onchange=e=>addFiles(e.target.files);
- m.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>{const t=tests[b.dataset.i];start(t.id,t.qs,t.secs)});
- m.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>review(at[b.dataset.a].items,at[b.dataset.a].name));
- $('mb').onclick=()=>book(mistakes(at));
- $('bk').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({tests,attempts:at})],{type:'application/json'}));a.download='mock-hub-backup.json';a.click()};
+ const on=(sel,ev,fn)=>m.querySelectorAll(sel).forEach(el=>el['on'+ev]=()=>fn(el));
+ on('[data-f]','toggle',d=>d.open?openF.add(d.dataset.f):openF.delete(d.dataset.f));
+ on('[data-up]','change',e=>addFiles(e.files,e.dataset.up));
+ on('[data-s]','click',b=>{const t=tests[b.dataset.s];start(t.id,t.qs,t.secs)});
+ on('[data-h]','click',b=>history_(tests[b.dataset.h].id));
+ on('[data-d]','click',async b=>{const t=tests[b.dataset.d];if(!confirm('Delete '+t.id+' and its history?'))return;
+  for(const a of at)if(a.name===t.id)await del('attempts',a.id);await del('tests',t.id);home()});
+ on('[data-m]','change',async s=>{const t=tests[s.dataset.m];t.folder=s.value;await put('tests',t);openF.add(s.value);home()});
+ on('[data-rm]','click',async b=>{const f=b.dataset.rm;if(!confirm('Delete folder '+f+'? Its tests move to No folder.'))return;
+  for(const t of tests)if(t.folder===f){t.folder='';await put('tests',t)}await del('folders',f);home()});
+ $('nf').onclick=async()=>{const n=(prompt('Folder name')||'').trim();if(n){await put('folders',{id:n});openF.add(n);home()}};
+ $('mb').onclick=()=>book(bad);
+ $('bk').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({tests,attempts:at,folders})],{type:'application/json'}));a.download='mock-hub-backup.json';a.click()};
  $('rs').onchange=async e=>{try{const d=JSON.parse(await e.target.files[0].text());
-   for(const t of d.tests)await put('tests',t);for(const a of d.attempts)await put('attempts',a);home()}catch(x){alert('That is not a hub backup file.')}}}
+   for(const t of d.tests)await put('tests',t);for(const a of d.attempts)await put('attempts',a);for(const f of d.folders||[])await put('folders',{id:f});home()}catch(x){alert('That is not a hub backup file.')}}}
+async function history_(name){
+ const at=(await getAttempts()).filter(a=>a.name===name);
+ show(`<div class="top"><b>History</b><button id="hm">Home</button></div><p>${esc(name)}</p>${at.map((a,i)=>`<div class="c"><b>Score ${a.score}/${a.max}</b><br><small>${new Date(a.id).toLocaleString()}</small><br>✓ ${a.right} ✗ ${a.wrong}, skipped ${a.skip}. Time ${time(a.used)}<br><button data-a="${i}">Review</button><button data-x="${i}">Delete attempt</button></div>`).join('')||'<p>No attempts yet.</p>'}`);
+ $('hm').onclick=home;
+ m.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>review(at[b.dataset.a].items,name));
+ m.querySelectorAll('[data-x]').forEach(b=>b.onclick=async()=>{if(confirm('Delete this attempt?')){await del('attempts',at[b.dataset.x].id);history_(name)}})}
 
 // latest result of each question decides whether it stays in the book
 function mistakes(at){const seen=new Map;
@@ -114,7 +137,7 @@ function review(items,title){
  $('hm').onclick=home}
 
 onbeforeunload=e=>{if(T)e.preventDefault()};
-const open=indexedDB.open('mockhub',1);
-open.onupgradeneeded=()=>['tests','attempts'].forEach(s=>open.result.createObjectStore(s,{keyPath:'id'}));
+const open=indexedDB.open('mockhub',2);
+open.onupgradeneeded=()=>['tests','attempts','folders'].forEach(s=>open.result.objectStoreNames.contains(s)||open.result.createObjectStore(s,{keyPath:'id'}));
 req(open).then(d=>{db=d;navigator.storage?.persist?.();home()}).catch(()=>m.textContent='This browser cannot save data here. Open the hub in Chrome from a web address.');
 </script></body></html>

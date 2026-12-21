@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mock Test Hub</title>
+<style>
+:root{--bg:#eef2f5;--card:#fff;--ink:#14263a;--mute:#566778;--line:#cbd5de;--blue:#1f5fa8;--ok:#137a4b;--bad:#b3362b}
+@media(prefers-color-scheme:dark){:root{--bg:#101a26;--card:#182536;--ink:#e6edf4;--mute:#9fb0c0;--line:#31435a;--blue:#6aa9ee;--ok:#55c98f;--bad:#ff8a7d}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,sans-serif}
+main{max-width:720px;margin:auto;padding:14px}h1{font-size:1.4rem}h2{font-size:1.1rem;margin-top:22px}
+.c{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin:10px 0;overflow-x:auto}
+.c *{max-width:100%}.c span,.c p{background:none!important;color:inherit!important}img{height:auto;background:#fff}
+button,.b{font:inherit;padding:9px 13px;margin:4px 4px 0 0;border:1px solid var(--blue);border-radius:8px;background:transparent;color:var(--blue);display:inline-block}
+.p{background:var(--blue);color:var(--card)}small{color:var(--mute)}
+.o{display:block;width:100%;text-align:left;color:var(--ink);border-color:var(--line);margin:7px 0}
+.sel{border:2px solid var(--blue)}.ok{border:2px solid var(--ok)}.bad{border:2px solid var(--bad)}
+.top{position:sticky;top:0;background:var(--bg);padding:6px 0;display:flex;justify-content:space-between;align-items:center;z-index:2}
+.g button{width:44px;margin:3px;padding:7px 0}.g .done{background:var(--blue);color:var(--card)}
+input[type=file]{display:none}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-mml-chtml.js" async></script>
+</head><body><main id="m">Loading…</main>
+<script>
+const $=id=>document.getElementById(id),m=$('m');
+let db,T=null,tick;
+const req=r=>new Promise((y,n)=>{r.onsuccess=()=>y(r.result);r.onerror=()=>n(r.error)});
+const store=(s,mode='readonly')=>db.transaction(s,mode).objectStore(s);
+const all=s=>req(store(s).getAll()),put=(s,v)=>req(store(s,'readwrite').put(v));
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function clean(h){const d=new DOMParser().parseFromString(h||'','text/html');
+ d.querySelectorAll('script,style,iframe,object,embed,link,meta,form').forEach(e=>e.remove());
+ d.querySelectorAll('*').forEach(e=>[...e.attributes].forEach(a=>{if(/^on/i.test(a.name)||/^\s*javascript:/i.test(a.value))e.removeAttribute(a.name)}));
+ return d.body.innerHTML}
+const math=()=>window.MathJax?.typesetPromise?.([m]);
+const show=h=>{m.innerHTML=h;scrollTo(0,0);math()};
+const time=s=>Math.floor(s/60)+'m '+Math.round(s%60)+'s';
+
+function parse(text){
+ const k=text.indexOf('const questions');const a=text.indexOf('[',k);
+ if(k<0||a<0)throw 0;
+ let depth=0,str=false;
+ for(let i=a;i<text.length;i++){const c=text[i];
+  if(str){if(c==='\\')i++;else if(c==='"')str=false}
+  else if(c==='"')str=true;else if(c==='['||c==='{')depth++;
+  else if(c===']'||c==='}'){if(!--depth)return JSON.parse(text.slice(a,i+1))}}
+ throw 0}
+async function addFiles(files){
+ const failed=[];
+ for(const f of files){try{const t=await f.text(),d=t.match(/totalTime\s*=\s*(\d+)\s*\*\s*(\d+)/);
+   await put('tests',{id:f.name,qs:parse(t),secs:d?d[1]*d[2]:1800})}catch(e){failed.push(f.name)}}
+ if(failed.length)alert('Could not add: '+failed.join(', '));
+ home()}
+
+async function home(){
+ clearInterval(tick);T=null;
+ const tests=await all('tests'),at=(await all('attempts')).sort((a,b)=>b.id-a.id);
+ show(`<h1>Mock Test Hub</h1>
+ <label class="b p">Add test files<input type="file" multiple accept=".html,.htm" id="f"></label>
+ <button id="mb">Mistake Book (${mistakes(at).length})</button>
+ <h2>Tests</h2>${tests.map((t,i)=>`<div class="c"><b>${esc(t.id)}</b><br><small>${t.qs.length} questions, ${t.secs/60} min</small><br><button class="p" data-i="${i}">Start test</button></div>`).join('')||'<p>Add your first test file.</p>'}
+ <h2>History</h2>${at.map((a,i)=>`<div class="c"><b>${esc(a.name)}</b><br><small>${new Date(a.id).toLocaleString()}</small><br>Score ${a.score}/${a.max}. ✓ ${a.right} ✗ ${a.wrong}, skipped ${a.skip}. Time ${time(a.used)}<br><button data-a="${i}">Review</button></div>`).join('')||'<p>No attempts yet.</p>'}
+ <h2>Backup</h2><button id="bk">Save backup</button><label class="b">Restore backup<input type="file" accept=".json" id="rs"></label>`);
+ $('f').onchange=e=>addFiles(e.target.files);
+ m.querySelectorAll('[data-i]').forEach(b=>b.onclick=()=>{const t=tests[b.dataset.i];start(t.id,t.qs,t.secs)});
+ m.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>review(at[b.dataset.a].items,at[b.dataset.a].name));
+ $('mb').onclick=()=>book(mistakes(at));
+ $('bk').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({tests,attempts:at})],{type:'application/json'}));a.download='mock-hub-backup.json';a.click()};
+ $('rs').onchange=async e=>{try{const d=JSON.parse(await e.target.files[0].text());
+   for(const t of d.tests)await put('tests',t);for(const a of d.attempts)await put('attempts',a);home()}catch(x){alert('That is not a hub backup file.')}}}
+
+// latest result of each question decides whether it stays in the book
+function mistakes(at){const seen=new Map;
+ for(const a of at)for(const it of a.items)if(!seen.has(it.q.id))seen.set(it.q.id,it);
+ return [...seen.values()].filter(x=>x.pick!==x.q.answer)}
+function book(list){
+ review(list,'Mistake Book');
+ if(list.length){m.querySelector('.top').insertAdjacentHTML('afterend','<button class="p" id="pr">Practise these again</button>');
+  $('pr').onclick=()=>start('Mistake practice',list.map(x=>x.q),list.length*60)}}
+
+function start(name,qs,secs){
+ T={name,qs,secs,i:0,pick:{},spent:qs.map(()=>0),left:secs,end:Date.now()+secs*1000,last:Date.now()};
+ draw();tick=setInterval(()=>{T.left=Math.max(0,Math.round((T.end-Date.now())/1000));
+  if($('clk'))$('clk').textContent=time(T.left);if(!T.left)finish()},500)}
+const lap=()=>{const n=Date.now();T.spent[T.i]+=(n-T.last)/1000;T.last=n};
+const go=i=>{lap();T.i=i;draw()};
+const opts=q=>Array.from({length:10},(_,i)=>[String(i+1),q['option_'+(i+1)]]).filter(o=>o[1]);
+function draw(){
+ const q=T.qs[T.i];
+ show(`<div class="top"><b>Q ${T.i+1}/${T.qs.length}</b><span id="clk">${time(T.left)}</span><button id="sub">Submit</button></div>
+ <div class="c">${clean(q.question)}</div>
+ ${opts(q).map(([n,o])=>`<button class="o ${T.pick[T.i]===n?'sel':''}" data-n="${n}">${n}. ${clean(o)}</button>`).join('')}
+ <button id="pv">Previous</button><button id="nx" class="p">Next</button>
+ <div class="g">${T.qs.map((_,i)=>`<button data-g="${i}" class="${T.pick[i]?'done':''} ${i===T.i?'sel':''}">${i+1}</button>`).join('')}</div>`);
+ m.querySelectorAll('[data-n]').forEach(b=>b.onclick=()=>{const n=b.dataset.n,y=scrollY;if(T.pick[T.i]===n)delete T.pick[T.i];else T.pick[T.i]=n;lap();draw();scrollTo(0,y)});
+ m.querySelectorAll('[data-g]').forEach(b=>b.onclick=()=>go(+b.dataset.g));
+ $('pv').onclick=()=>T.i&&go(T.i-1);$('nx').onclick=()=>T.i<T.qs.length-1&&go(T.i+1);
+ $('sub').onclick=()=>confirm('Submit the test?')&&finish()}
+async function finish(){
+ clearInterval(tick);lap();
+ let score=0,max=0,right=0,wrong=0,skip=0;
+ const items=T.qs.map((q,i)=>{const pick=T.pick[i]||null,p=parseFloat(q.positive_marks)||1,n=parseFloat(q.negative_marks)||0;
+  max+=p;if(!pick)skip++;else if(pick===String(q.answer)){right++;score+=p}else{wrong++;score-=n}
+  return{q,pick,sec:Math.round(T.spent[i])}});
+ const a={id:Date.now(),name:T.name,score:+score.toFixed(2),max,right,wrong,skip,used:T.secs-T.left,items};
+ T=null;
+ try{await put('attempts',a)}catch(e){alert('This attempt could not be saved. Check phone storage.')}
+ review(items,`Score ${a.score}/${max}`)}
+
+function review(items,title){
+ show(`<div class="top"><b>${esc(title)}</b><button id="hm">Home</button></div>${items.map((x,i)=>{
+  const right=x.pick===String(x.q.answer);
+  return`<div class="c ${right?'ok':'bad'}"><b>${i+1}. ${right?'Correct':x.pick?'Wrong':'Skipped'}</b> <small>${x.sec}s spent</small>${clean(x.q.question)}
+  ${opts(x.q).map(([n,o])=>`<div class="c ${n===String(x.q.answer)?'ok':n===x.pick?'bad':''}">${n}. ${clean(o)}${n===x.pick?' <small>(your answer)</small>':''}</div>`).join('')}
+  <details><summary>Solution</summary>${clean(x.q.solution_text)||'No written solution.'}</details></div>`}).join('')||'<p>No mistakes saved.</p>'}`);
+ m.querySelectorAll('details').forEach(d=>d.ontoggle=math);
+ $('hm').onclick=home}
+
+onbeforeunload=e=>{if(T)e.preventDefault()};
+const open=indexedDB.open('mockhub',1);
+open.onupgradeneeded=()=>['tests','attempts'].forEach(s=>open.result.createObjectStore(s,{keyPath:'id'}));
+req(open).then(d=>{db=d;navigator.storage?.persist?.();home()}).catch(()=>m.textContent='This browser cannot save data here. Open the hub in Chrome from a web address.');
+</script></body></html>

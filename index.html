@@ -34,11 +34,16 @@ const show=h=>{m.innerHTML=h;scrollTo(0,0);math()};
 const time=s=>Math.floor(s/60)+'m '+Math.round(s%60)+'s';
 
 function parse(text){
+ const w=text.match(/var _P="([^"]+)"/);if(w)text=decodeURIComponent(escape(atob(w[1])));
+ const k2=text.indexOf('const QUESTIONS');
+ if(k2>=0)return arr(text,k2).map(q=>{let x=0;for(const c of q.e)x=(x*31+c.charCodeAt(0))|0;
+  const o={id:'b'+x,question:q.e,answer:String(+q.a+1),solution_text:q.sE};q.oEn.forEach((t,i)=>o['option_'+(i+1)]=t);return o});
  const j=text.match(/<script[^>]*id="qd"[^>]*>([\s\S]*?)<\/script>/);
  if(j)return JSON.parse(j[1]).sections.flatMap(s=>s.questions).map(q=>{
   const o={id:q.question_id,question:q.question_text_html,answer:[...q.correct_indexes].sort((a,b)=>a-b).join(),positive_marks:q.marks,negative_marks:q.negative_marks,solution_text:q.explanation_html};
   q.options.forEach(x=>o['option_'+x.index]=x.text_html);return o});
- const k=text.indexOf('const questions');const a=text.indexOf('[',k);
+ return arr(text,text.indexOf('const questions'))}
+function arr(text,k){const a=text.indexOf('[',k);
  if(k<0||a<0)throw 0;
  let depth=0,str=false;
  for(let i=a;i<text.length;i++){const c=text[i];
@@ -46,7 +51,7 @@ function parse(text){
   else if(c==='"')str=true;else if(c==='['||c==='{')depth++;
   else if(c===']'||c==='}'){if(!--depth)return JSON.parse(text.slice(a,i+1))}}
  throw 0}
-let openF=new Set(['']);
+let openF=new Set(['']);const NONE='__none__';
 const del=(s,k)=>req(store(s,'readwrite').delete(k));
 async function addFiles(files,folder){
  const failed=[];
@@ -60,21 +65,24 @@ async function addFiles(files,folder){
 const getAttempts=async()=>(await all('attempts')).sort((a,b)=>b.id-a.id);
 async function home(){
  clearInterval(tick);T=null;
- const tests=await all('tests'),at=await getAttempts(),folders=(await all('folders')).map(f=>f.id).sort();
+ const tests=await all('tests'),at=await getAttempts(),recs=await all('folders'),folders=recs.map(f=>f.id).filter(id=>id!==NONE).sort(),cfg=Object.fromEntries(recs.map(r=>[r.id,r]));
  const ids=new Set(tests.flatMap(t=>t.qs.map(q=>q.id))),bad=mistakes(at).filter(x=>ids.has(x.q.id));
- const card=(t,i)=>`<div class="c"><b>${esc(t.id)}</b><br><small>${t.qs.length} questions, ${t.secs/60} min</small><br>
- <button class="p" data-s="${i}">Start test</button><button data-h="${i}">History (${at.filter(a=>a.name===t.id).length})</button><button data-d="${i}">Delete</button><br>
+ const card=(t,i)=>`<div class="c"><b>${esc(t.id)}</b><br><small>${t.qs.length} questions</small><br>
+ <button class="p" data-s="${i}">Start test</button><button data-p="${i}">Practice</button><button data-h="${i}">History (${at.filter(a=>a.name===t.id).length})</button><button data-d="${i}">Delete</button><br>
  <small>Folder </small><select data-m="${i}">${['',...folders].map(f=>`<option value="${esc(f)}" ${(t.folder||'')===f?'selected':''}>${esc(f||'No folder')}</option>`).join('')}</select></div>`;
  show(`<h1>Mock Test Hub</h1><button class="p" id="nf">New folder</button><button id="mb">Mistake Book (${bad.length})</button>
  ${[...folders,''].map(f=>{const list=tests.map((t,i)=>[t,i]).filter(([t])=>(t.folder||'')===f);
- return`<details data-f="${esc(f)}" ${openF.has(f)?'open':''}><summary class="c"><b>${esc(f||'No folder')}</b> <small>(${list.length})</small></summary>
+ return`<details data-f="${esc(f)}" ${openF.has(f)?'open':''}><summary class="c"><b>${esc(f||'No folder')}</b> <small>(${list.length}) ${cfg[f||NONE]?.mins>0?cfg[f||NONE].mins+' min, +'+cfg[f||NONE].pos+' / -'+cfg[f||NONE].neg:'time and marks not set'}</small></summary>
+ <button data-cf="${esc(f)}">Folder settings</button>
  <label class="b">Add tests here<input type="file" multiple accept=".html,.htm" data-up="${esc(f)}"></label>${f?`<button data-rm="${esc(f)}">Delete folder</button>`:''}
  ${list.map(([t,i])=>card(t,i)).join('')}</details>`}).join('')}
  <h2>Backup</h2><button id="bk">Save backup</button><label class="b">Restore backup<input type="file" accept=".json" id="rs"></label>`);
  const on=(sel,ev,fn)=>m.querySelectorAll(sel).forEach(el=>el['on'+ev]=()=>fn(el));
  on('[data-f]','toggle',d=>d.open?openF.add(d.dataset.f):openF.delete(d.dataset.f));
  on('[data-up]','change',e=>addFiles(e.files,e.dataset.up));
- on('[data-s]','click',b=>{const t=tests[b.dataset.s];start(t.id,t.qs,t.secs)});
+ on('[data-s]','click',b=>launch(tests[b.dataset.s]));
+ on('[data-cf]','click',async b=>{await setFolder(b.dataset.cf);openF.add(b.dataset.cf);home()});
+ on('[data-p]','click',b=>launch(tests[b.dataset.p],true));
  on('[data-h]','click',b=>history_(tests[b.dataset.h].id));
  on('[data-d]','click',async b=>{const t=tests[b.dataset.d];if(!confirm('Delete '+t.id+' and its history?'))return;
   for(const a of at)if(a.name===t.id)await del('attempts',a.id);await del('tests',t.id);home()});
@@ -83,12 +91,23 @@ async function home(){
   for(const t of tests)if(t.folder===f){t.folder='';await put('tests',t)}await del('folders',f);home()});
  $('nf').onclick=async()=>{const n=(prompt('Folder name')||'').trim();if(n){await put('folders',{id:n});openF.add(n);home()}};
  $('mb').onclick=()=>book(bad);
- $('bk').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({tests,attempts:at,folders})],{type:'application/json'}));a.download='mock-hub-backup.json';a.click()};
+ $('bk').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({tests,attempts:at,folders:recs})],{type:'application/json'}));a.download='mock-hub-backup.json';a.click()};
  $('rs').onchange=async e=>{try{const d=JSON.parse(await e.target.files[0].text());
-   for(const t of d.tests)await put('tests',t);for(const a of d.attempts)await put('attempts',a);for(const f of d.folders||[])await put('folders',{id:f});home()}catch(x){alert('That is not a hub backup file.')}}}
+   for(const t of d.tests)await put('tests',t);for(const a of d.attempts)await put('attempts',a);for(const f of d.folders||[])await put('folders',typeof f==='string'?{id:f}:f);home()}catch(x){alert('That is not a hub backup file.')}}}
+const ask=(l,d)=>{const v=prompt(l,d);return v===null||v.trim()===''||isNaN(+v)?null:+v};
+async function setFolder(f){
+ const c=(await req(store('folders').get(f||NONE)))||{id:f||NONE};
+ const mins=ask('Time in minutes for every test in this folder',c.mins||30);if(!(mins>0))return null;
+ const pos=ask('Marks for a right answer',c.pos??3);if(pos===null||pos<0)return null;
+ const neg=ask('Marks lost for a wrong answer (0 if none)',c.neg??1);if(neg===null||neg<0)return null;
+ const r={id:f||NONE,mins,pos,neg};await put('folders',r);return r}
+async function launch(t,practice){
+ const f=t.folder||'';let c=await req(store('folders').get(f||NONE));
+ if(!(c&&c.mins>0)){if(!confirm('Set the time and marks for '+(f||'No folder')+' first?'))return;c=await setFolder(f);if(!c)return}
+ start(t.id,t.qs,c.mins*60,practice,c.pos,c.neg)}
 async function history_(name){
  const at=(await getAttempts()).filter(a=>a.name===name);
- show(`<div class="top"><b>History</b><button id="hm">Home</button></div><p>${esc(name)}</p>${at.map((a,i)=>`<div class="c"><b>Score ${a.score}/${a.max}</b><br><small>${new Date(a.id).toLocaleString()}</small><br>✓ ${a.right} ✗ ${a.wrong}, skipped ${a.skip}. Time ${time(a.used)}<br><button data-a="${i}">Review</button><button data-x="${i}">Delete attempt</button></div>`).join('')||'<p>No attempts yet.</p>'}`);
+ show(`<div class="top"><b>History</b><button id="hm">Home</button></div><p>${esc(name)}</p>${at.map((a,i)=>`<div class="c"><b>${a.practice?'Practice: ':''}Score ${a.score}/${a.max}</b><br><small>${new Date(a.id).toLocaleString()}</small><br>✓ ${a.right} ✗ ${a.wrong}, skipped ${a.skip}. Time ${time(a.used)}<br><button data-a="${i}">Review</button><button data-x="${i}">Delete attempt</button></div>`).join('')||'<p>No attempts yet.</p>'}`);
  $('hm').onclick=home;
  m.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>review(at[b.dataset.a].items,name));
  m.querySelectorAll('[data-x]').forEach(b=>b.onclick=async()=>{if(confirm('Delete this attempt?')){await del('attempts',at[b.dataset.x].id);history_(name)}})}
@@ -100,11 +119,11 @@ function mistakes(at){const seen=new Map;
 function book(list){
  review(list,'Mistake Book');
  if(list.length){m.querySelector('.top').insertAdjacentHTML('afterend','<button class="p" id="pr">Practise these again</button>');
-  $('pr').onclick=()=>start('Mistake practice',list.map(x=>x.q),list.length*60)}}
+  $('pr').onclick=()=>start('Mistake practice',list.map(x=>x.q),list.length*60,false,1,0)}}
 
-function start(name,qs,secs){
- T={name,qs,secs,i:0,pick:{},spent:qs.map(()=>0),left:secs,end:Date.now()+secs*1000,last:Date.now()};
- draw();tick=setInterval(()=>{T.left=Math.max(0,Math.round((T.end-Date.now())/1000));
+function start(name,qs,secs,practice,pos,neg){
+ T={name,qs,secs,practice,pos,neg,done:{},i:0,pick:{},spent:qs.map(()=>0),left:secs,end:Date.now()+secs*1000,last:Date.now()};
+ draw();tick=setInterval(()=>{if(T.practice){if($('clk'))$('clk').textContent='Practice';return}T.left=Math.max(0,Math.round((T.end-Date.now())/1000));
   if($('clk'))$('clk').textContent=time(T.left);if(!T.left)finish()},500)}
 const has=(v,n)=>String(v||'').split(',').includes(n);
 const lap=()=>{const n=Date.now();T.spent[T.i]+=(n-T.last)/1000;T.last=n};
@@ -112,23 +131,26 @@ const go=i=>{lap();T.i=i;draw()};
 const opts=q=>Array.from({length:10},(_,i)=>[String(i+1),q['option_'+(i+1)]]).filter(o=>o[1]);
 function draw(){
  const q=T.qs[T.i];
- show(`<div class="top"><b>Q ${T.i+1}/${T.qs.length}</b><span id="clk">${time(T.left)}</span><button id="sub">Submit</button></div>
+ show(`<div class="top"><b>Q ${T.i+1}/${T.qs.length}</b><span id="clk">${T.practice?'Practice':time(T.left)}</span><button id="sub">Submit</button></div>
  <div class="c">${String(q.answer).includes(',')?'<small>More than one answer is correct.</small>':''}${clean(q.question)}</div>
- ${opts(q).map(([n,o])=>`<button class="o ${has(T.pick[T.i],n)?'sel':''}" data-n="${n}">${n}. ${clean(o)}</button>`).join('')}
+ ${opts(q).map(([n,o])=>`<button class="o ${T.done[T.i]?(has(q.answer,n)?'ok':has(T.pick[T.i],n)?'bad':''):has(T.pick[T.i],n)?'sel':''}" ${T.done[T.i]?'disabled':''} data-n="${n}">${n}. ${clean(o)}</button>`).join('')}
+ ${T.practice&&!T.done[T.i]&&String(q.answer).includes(',')?'<button id="ck" class="p">Check answer</button>':''}
+ ${T.done[T.i]?`<div class="c ${T.pick[T.i]===String(q.answer)?'ok':'bad'}"><b>${T.pick[T.i]===String(q.answer)?'Correct':'Wrong. The right answer is marked green.'}</b>${clean(q.solution_text)||'<p>No written solution.</p>'}</div>`:''}
  <button id="pv">Previous</button><button id="nx" class="p">Next</button>
  <div class="g">${T.qs.map((_,i)=>`<button data-g="${i}" class="${T.pick[i]?'done':''} ${i===T.i?'sel':''}">${i+1}</button>`).join('')}</div>`);
  m.querySelectorAll('[data-n]').forEach(b=>b.onclick=()=>{const n=b.dataset.n,y=scrollY;const multi=String(T.qs[T.i].answer).includes(',');let p=(T.pick[T.i]||'').split(',').filter(Boolean);
-  p=p.includes(n)?p.filter(x=>x!==n):multi?[...p,n]:[n];if(p.length)T.pick[T.i]=p.sort((a,b)=>a-b).join();else delete T.pick[T.i];lap();draw();scrollTo(0,y)});
+  p=p.includes(n)?p.filter(x=>x!==n):multi?[...p,n]:[n];if(p.length)T.pick[T.i]=p.sort((a,b)=>a-b).join();else delete T.pick[T.i];if(T.practice&&!multi&&T.pick[T.i])T.done[T.i]=true;lap();draw();scrollTo(0,y)});
+ if($('ck'))$('ck').onclick=()=>{if(T.pick[T.i]){T.done[T.i]=true;const y=scrollY;lap();draw();scrollTo(0,y)}};
  m.querySelectorAll('[data-g]').forEach(b=>b.onclick=()=>go(+b.dataset.g));
  $('pv').onclick=()=>T.i&&go(T.i-1);$('nx').onclick=()=>T.i<T.qs.length-1&&go(T.i+1);
  $('sub').onclick=()=>confirm('Submit the test?')&&finish()}
 async function finish(){
  clearInterval(tick);lap();
  let score=0,max=0,right=0,wrong=0,skip=0;
- const items=T.qs.map((q,i)=>{const pick=T.pick[i]||null,p=parseFloat(q.positive_marks)||1,n=parseFloat(q.negative_marks)||0;
+ const items=T.qs.map((q,i)=>{const pick=T.pick[i]||null,p=T.pos,n=T.neg;
   max+=p;if(!pick)skip++;else if(pick===String(q.answer)){right++;score+=p}else{wrong++;score-=n}
   return{q,pick,sec:Math.round(T.spent[i])}});
- const a={id:Date.now(),name:T.name,score:+score.toFixed(2),max,right,wrong,skip,used:T.secs-T.left,items};
+ const a={id:Date.now(),name:T.name,practice:!!T.practice,score:+score.toFixed(2),max,right,wrong,skip,used:T.practice?Math.round(T.spent.reduce((a,b)=>a+b,0)):T.secs-T.left,items};
  T=null;
  try{await put('attempts',a)}catch(e){alert('This attempt could not be saved. Check phone storage.')}
  review(items,`Score ${a.score}/${max}`)}
